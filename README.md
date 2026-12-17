@@ -94,7 +94,9 @@ Coolify [sets PORT automatically](https://coolify.io/docs/applications/configura
 
 Under **Persistent Storage → Add → Directory Mount**, set the source directory to `/home/ubuntu/deployments/meetup-invites` and destination directory to `/app/data` with write access. Mount the directory because SQLite creates `party.sqlite-wal` and `party.sqlite-shm` beside the main file. No additional volume is needed at that destination.
 
-Set these **runtime** environment variables in Coolify. Keep secrets out of build arguments and Git.
+For the variables below and `BETTER_AUTH_SECRET`, choose **Build time → Not available during build** and **Runtime → Available in the container** in Coolify. The Dockerfile sets `NODE_ENV=production` in the runtime image, so leave it unset in Coolify.
+
+The build stage installs development dependencies for the React Router CLI and prunes them after compilation. If an older deployment fails with `react-router: not found`, check that the deployed Dockerfile runs `npm ci --include=dev`.
 
 ```dotenv
 HOST=0.0.0.0

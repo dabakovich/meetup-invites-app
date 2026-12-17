@@ -5,7 +5,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
-RUN npm ci
+# The React Router CLI is a dev dependency, even for production builds.
+RUN npm ci --include=dev
 
 COPY react-router.config.ts tsconfig.json vite.config.ts ./
 COPY app ./app
