@@ -1,4 +1,8 @@
 process.env.NODE_ENV = "production";
+if (!process.env.PORT?.trim()) {
+  throw new Error("Set PORT before starting the server. In Coolify, configure Ports Exposes.");
+}
+const port = Number(process.env.PORT);
 const { default: express } = await import("express");
 const { createRequestHandler } = await import("@react-router/express");
 const serverBuild = await import("../build/server/index.js");
@@ -6,7 +10,8 @@ const serverBuild = await import("../build/server/index.js");
 const build = { ...serverBuild, allowedActionOrigins: [new URL(process.env.BETTER_AUTH_URL).host] };
 const app = express();
 app.disable("x-powered-by");
-app.set("trust proxy", "loopback");
+// Coolify's proxy connects over a Docker network. Only trust the configured proxy addresses.
+app.set("trust proxy", process.env.TRUSTED_PROXIES || "loopback");
 app.use((request, response, next) => {
   request.headers["x-tusovka-client-address"] = request.ip || request.socket.remoteAddress;
   response.set({
@@ -23,7 +28,6 @@ app.use((_request, response, next) => {
   next();
 });
 app.use(createRequestHandler({ build, mode: "production" }));
-const port = Number(process.env.PORT || 3000);
 const server = app.listen(port, process.env.HOST || "127.0.0.1", error => {
   if (error) {
     console.error("Unable to start Тусовка:", error.message);

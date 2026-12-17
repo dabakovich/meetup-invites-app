@@ -24,5 +24,7 @@ COPY scripts/serve.mjs ./scripts/serve.mjs
 RUN install -d -m 0700 -o node -g node /app/data
 
 USER node
-EXPOSE 3000
+# Coolify supplies PORT at runtime from Ports Exposes.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["node", "-e", "fetch('http://127.0.0.1:' + process.env.PORT + '/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
 CMD ["node", "scripts/serve.mjs"]

@@ -29,7 +29,8 @@ Build once and set a stable origin and secret before starting. For a local produ
 ```sh
 npm ci
 npm run build
-export BETTER_AUTH_URL=http://localhost:3000
+export PORT=3000
+export BETTER_AUTH_URL="http://localhost:$PORT"
 export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
 npm start
 ```
@@ -41,36 +42,71 @@ Open [localhost:3000](http://localhost:3000). Keep the same secret across restar
 | `BETTER_AUTH_URL` | Public origin. Required for production. Development defaults to `http://localhost:5173`. |
 | `BETTER_AUTH_SECRET` | Secret of at least 32 characters. Required for production. Development generates and persists a local secret in SQLite. |
 | `DATABASE_PATH` | SQLite file, default `data/tusovka.sqlite`. Use a persistent local disk. |
+| `DATABASE_MUST_EXIST` | Set to `1` when attaching an existing meetup database. Refuse to initialize a missing, empty or unrecognized database. |
+| `TRUSTED_PROXIES` | Express proxy IP addresses or CIDRs, comma-separated. Defaults to `loopback`. |
 | `PRIVACY_CONTROLLER`, `PRIVACY_CONTACT` | The data controller’s name and contact information for the registration privacy notice. Set both for a public deployment. |
-| `PORT`, `HOST` | Production listener, default `127.0.0.1:3000`. |
+| `PORT`, `HOST` | Production requires `PORT`. The host defaults to `127.0.0.1` locally and `0.0.0.0` in Docker. |
 | `SEED_CATALOG` | Set to `0` to skip the optional starter catalog. Production starts without seeding. |
 
 Run one Node instance behind a TLS-terminating reverse proxy on the same host. Preserve the public Host header and have the proxy overwrite X-Forwarded-For, X-Forwarded-Host and X-Forwarded-Proto with values derived from the connection. Omit invite URLs from access logs. HTTPS enables Secure cookies. The application uses HttpOnly session cookies, same-origin mutation checks, seven-day sessions, persistent per-client and per-email sign-in throttling, and per-account comment limits.
 
 SQLite uses WAL, foreign keys and a busy timeout. Back up using SQLite’s online backup API or the CLI `.backup` command. Keep the database, backups and auth secret private. Uploaded JPEG, PNG and WebP images are limited to 5 MiB and 24 megapixels, decoded and re-encoded as WebP before storage. The cover endpoint applies the same visibility check as the event page.
 
-### Deploy with Docker Compose
+### Deploy manually with Coolify on the VPS
 
-Use a Linux host with Docker Engine and the Docker Compose plugin. Set `BETTER_AUTH_URL` to your public HTTPS origin and `BETTER_AUTH_SECRET` to a stable secret generated with `openssl rand -hex 32`. Set `PRIVACY_CONTROLLER` and `PRIVACY_CONTACT` for a public deployment. Put these values in a private `.env` file.
+Use **Public Repository** with branch `production` and the [Dockerfile build pack](https://coolify.io/docs/applications/builds/dockerfile). Coolify builds the image on the server. There is no GitHub Actions deploy job. Select **Advanced → Deployment → Auto deploy → Manual deployments only** (or turn off Auto Deploy). No webhook, registry credentials or GitHub SSH deployment secrets are needed.
 
-The VPS runs one system Caddy service for all sites. Its route for `meetups.tada.wtf` forwards to `127.0.0.1:3001`. The app shares the Linux host network and listens only on loopback, which Express trusts for proxy headers. Compose sets port 3001 even if an older server `.env` still contains `APP_PORT=3100`. Set `BETTER_AUTH_URL=https://meetups.tada.wtf` and retain the existing auth secret.
+These settings assume the Coolify proxy handles HTTPS. The legacy `compose.yaml` was for a separate system Caddy on the host. It binds to loopback and uses `/app/data/tusovka.sqlite` in the `meetup-invites_data` volume. **Check which database contains the live data before cutover.** If system Caddy still serves other sites on ports 80/443, plan their routing before switching proxies. Do not stop a shared proxy just for this app.
 
-For a manual deployment from a **full checkout**, run `docker compose up --detach --build --wait`. To check the local route on the VPS, run `curl -fsS -o /dev/null http://127.0.0.1:3001/`. The Actions deployment directory only needs its persistent `.env` because the workflow builds from a temporary source directory.
+#### Check and back up the database
 
-The [shared Caddy configuration](https://github.com/dabakovich/gender-party-invites/blob/release/deploy/Caddyfile) and [two-site cutover procedure](https://github.com/dabakovich/gender-party-invites/blob/release/deploy/VPS.md) live in the gender-party repository. The `meetup-invites_data` Docker volume persists the SQLite database between deployments.
+On the VPS, verify the file, tables, migration history and expected event count. Run as a user with access to the database and with the SQLite CLI installed. Stop the old app before the final backup. Keep the old volume until you have verified the new deployment.
 
-### Deploy with GitHub Actions
+```sh
+db=/home/ubuntu/deployments/meetup-invites/party.sqlite
+ls -ldn "$(dirname "$db")" "$db"
+sqlite3 -readonly "$db" 'SELECT name FROM migrations ORDER BY name; SELECT count(*) FROM events;'
+```
 
-The included workflow deploys pushes to `production` over SSH, waits for the app health check, and checks the public origin through Caddy. Install `curl` on the VPS. Add these secrets to the `production` GitHub environment or to the repository’s Actions secrets. Create the private `.env` on the deployment host at `VPS_PATH/.env` before the first push.
+Expect at least `001-initial.sql` and your event count. If the file is missing, the schema differs or the data looks wrong, resolve that before deploying. The app applies pending migrations on startup. Make a private backup outside the mount and check it.
 
-| Secret | Value |
+```sh
+umask 077
+backup="$HOME/party-$(date +%Y%m%d-%H%M%S).sqlite"
+sqlite3 -readonly "$db" ".backup '$backup'" && sqlite3 -readonly "$backup" 'PRAGMA integrity_check;'
+```
+
+Expect `ok`. The image runs as `node` (normally UID/GID 1000:1000). Give that user read/write access to the database and read/write/traverse access to its directory, including existing WAL files. Keep unrelated files, backups and the old private `.env` outside the mounted directory. Avoid broad permission changes.
+
+#### Configure the application
+
+| Setting | Value |
 | --- | --- |
-| `VPS_HOST` | Public IP or DNS name of the SSH server. |
-| `VPS_USER` | SSH account with write access to `VPS_PATH` and permission to run Docker. |
-| `VPS_PORT` | SSH port. The workflow defaults to `22`. |
-| `VPS_PATH` | Absolute path to the deployment directory on the host. |
-| `VPS_KNOWN_HOSTS` | Verified OpenSSH `known_hosts` entry for `VPS_HOST`. Use `[host]:port` for a non-default port. |
-| `VPS_SSH_KEY` | Private key for the deployment account, with the public key installed in its `authorized_keys`. |
+| Base Directory / Dockerfile Location | `/` and `/Dockerfile` |
+| Ports Exposes | Set the internal HTTP port here, for example `3001`. |
+| Port Mappings | Leave empty. The Coolify proxy connects over Docker networking. |
+| Domain | `https://meetups.tada.wtf` or your public hostname. Leave the domain's Port field blank to follow Ports Exposes. |
+| Container naming | **Consistent name (no rolling updates)** or a unique fixed container name. Keep one instance to avoid two versions migrating or serving the same database. Expect a short interruption on redeploy. |
+| Dashboard Healthcheck | Off. The Dockerfile already checks `GET /` with Node. |
+| Build / Start commands | Leave empty. The Dockerfile supplies both. |
+
+Coolify [sets PORT automatically](https://coolify.io/docs/applications/configuration/environment-variables) from the first exposed port. Remove any manual `PORT` variable in Coolify so it cannot override this setting. Both the server and Docker health check use that value. To change the port, edit **Ports Exposes**, save and redeploy. Standalone Compose users must set `PORT` in their shell or `.env`.
+
+Under **Persistent Storage → Add → Directory Mount**, set the source directory to `/home/ubuntu/deployments/meetup-invites` and destination directory to `/app/data` with write access. Mount the directory because SQLite creates `party.sqlite-wal` and `party.sqlite-shm` beside the main file. No additional volume is needed at that destination.
+
+Set these **runtime** environment variables in Coolify. Keep secrets out of build arguments and Git.
+
+```dotenv
+HOST=0.0.0.0
+DATABASE_PATH=/app/data/party.sqlite
+DATABASE_MUST_EXIST=1
+BETTER_AUTH_URL=https://meetups.tada.wtf
+```
+
+- Set `BETTER_AUTH_SECRET` to the existing production secret (at least 32 characters). Set `PRIVACY_CONTROLLER` and `PRIVACY_CONTACT` for the registration notice.
+- Set `TRUSTED_PROXIES` to the Coolify proxy IP on the application's Docker network so sign-in limits use the visitor's address. On the VPS run `docker inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{println $name $net.IPAddress}}{{end}}' coolify-proxy` and use the address on the shared network, usually `coolify`. Recheck it if the proxy is recreated. Trust only proxies that control the forwarded headers.
+
+Push the prepared commit to the selected branch, then click **Deploy**. Confirm the port in the startup log matches **Ports Exposes**, open the public URL, verify a known event and sign in. Redeploy once and confirm the same data remains. If startup fails, check the mount, file ownership and migration history before changing the database guard.
 
 ## Verification
 
